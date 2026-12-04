@@ -61,7 +61,20 @@ use identify::Presented;
 use identify::UserPrincipalName;
 use identify::evidence::{self, BEARER_TOKEN, SCOPE};
 use serde_json::Value;
-use xcore::{Mechanism, mechanism};
+use xcore::{Assurance, IdentityClass, Layer, Mechanism};
+
+/// The mechanism this module implements, declared here: an access token
+/// its authorization server stands behind (RFC 6749).
+#[must_use]
+pub fn mechanism() -> Mechanism {
+    Mechanism::declare(
+        env!("CARGO_PKG_NAME"),
+        "oauth2",
+        IdentityClass::Federated,
+        Layer::Transport,
+        Assurance::Authenticates,
+    )
+}
 
 /// The proof an oauth2 claim carries its token under.
 pub const TOKEN: &str = "oauth2.token";
@@ -207,7 +220,7 @@ fn audiences(aud: Option<&Value>) -> Vec<&str> {
 
 impl Authenticator for Verifier {
     fn mechanism(&self) -> Mechanism {
-        mechanism::oauth2()
+        crate::mechanism()
     }
 
     fn verify(&self, presented: &Presented) -> Result<Verified, AuthenticateError> {
@@ -357,7 +370,7 @@ mod tests {
     }
 
     fn presented(token: &str) -> Presented {
-        Presented::passed(mechanism::oauth2(), "party-x").with_proof(TOKEN, token)
+        Presented::passed(crate::mechanism(), "party-x").with_proof(TOKEN, token)
     }
 
     #[test]
@@ -468,7 +481,7 @@ mod tests {
     #[test]
     fn a_bearer_proof_is_read_and_a_subject_that_is_not_the_claim_is_refused() {
         let (endpoint, _asked) = server("200 OK", active(""));
-        let claim = Presented::passed(mechanism::oauth2(), "someone-else")
+        let claim = Presented::passed(crate::mechanism(), "someone-else")
             .with_proof(evidence::BEARER_TOKEN, "token");
 
         let failure = verifier(endpoint).verify(&claim).expect_err("refused");
@@ -551,7 +564,7 @@ mod tests {
     #[test]
     fn a_missing_proof_is_refused_by_name() {
         let gate = Verifier::new(Http::at("https://127.0.0.1:9/").expect("a URL"), expected());
-        let bare = Presented::passed(mechanism::oauth2(), "party-x");
+        let bare = Presented::passed(crate::mechanism(), "party-x");
 
         let missing = gate.verify(&bare).expect_err("refused");
 
