@@ -1,7 +1,7 @@
 # xmip-core-authenticate-oauth2
 
 Authenticate by oauth2: verifies a token by introspection at the authorization server. A technology of
-[xmip-core-authenticate](https://github.com/IlleNilsson/xmip-core-authenticate).
+[xmip-core-authenticate](https://github.com/xmip-io/xmip-core-authenticate).
 
 It asks the authorization server's RFC 7662 introspection endpoint whether a
 token is active, and checks the window `nbf` and `exp` give where the answer
@@ -11,9 +11,9 @@ configured audience — the checks of `authenticate::claims`, which `jwt`,
 claim. An answer naming no `iss` or no `aud` is refused.
 
 The call goes through Xmip's minimal HTTP/1.1 client in
-[xmip-core-library-net](https://github.com/IlleNilsson/xmip-core-library-net),
+[xmip-core-library-net](https://github.com/xmip-io/xmip-core-library-net),
 always in Xmip's TLS in
-[xmip-core-library-tls](https://github.com/IlleNilsson/xmip-core-library-tls),
+[xmip-core-library-tls](https://github.com/xmip-io/xmip-core-library-tls),
 against the operating system's trust store or one the configuration gives. A
 plain `http` endpoint is refused when it is configured, loopback included:
 the token and the client's secret are never sent in the clear. The call is
@@ -38,4 +38,4 @@ client's id and secret are given apart from these.
 ## Verification
 
 The included workflow is manual-only and calls the versioned shared workflow at
-`IlleNilsson/.github@v1`.
+`xmip-io/.github@v1`.
