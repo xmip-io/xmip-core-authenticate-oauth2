@@ -1,7 +1,12 @@
 # xmip-core-authenticate-oauth2
 
-Authenticate by oauth2: verifies a token by introspection at the authorization server. A technology of
+Authenticate by OAuth 2.0: verifies an access token by introspection at the authorization server. A technology of
 [xmip-core-authenticate](https://github.com/xmip-io/xmip-core-authenticate).
+
+It is inward alone. Outward, Xmip asks no authorization server for a token:
+one it holds is presented by `bearer`, and Kafka's SASL (Simple Authentication
+and Security Layer) OAUTHBEARER is not spoken (open problem 278). The module declares its mechanism, `oauth2`
+(`mechanism()`). `xmip-service` does not link it (open problem 33).
 
 It asks the authorization server's RFC 7662 introspection endpoint whether a
 token is active, and checks the window `nbf` and `exp` give where the answer
