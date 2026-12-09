@@ -24,6 +24,7 @@
 use authenticate::AuthenticateError;
 use net::Endpoint;
 use net::http::{self, Request};
+use std::fmt;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -50,16 +51,15 @@ pub struct Http {
     settings: tls::ClientSettings,
 }
 
-// The client secret does not belong in a log line; the client id says whose
-// it is.
-#[allow(clippy::missing_fields_in_debug)]
-impl std::fmt::Debug for Http {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+/// The client secret does not belong in a log line; the client id says whose
+/// it is.
+impl fmt::Debug for Http {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Http")
             .field("endpoint", &self.endpoint)
             .field("client", &self.client.as_ref().map(|(id, _)| id))
             .field("online", &self.online)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -150,19 +150,6 @@ impl Http {
         Ok(resolved)
     }
 
-    /// One exchange over `tcp`, in TLS.
-    fn exchange(
-        &self,
-        tcp: std::net::TcpStream,
-        request: &Request,
-    ) -> Result<http::Response, String> {
-        let guarded = self
-            .settings
-            .client(self.endpoint.host(), tcp)
-            .map_err(|failure| failure.message)?;
-        http::exchange(guarded, request).map_err(|failure| failure.to_string())
-    }
-
     fn request(&self, token: &str) -> Request {
         let body = format!(
             "token={}&token_type_hint=access_token",
@@ -184,33 +171,40 @@ impl Http {
 }
 
 impl Introspection for Http {
+    /// One exchange, in TLS, over a connection it opens and closes.
     fn introspect(&self, token: &str) -> Result<String, AuthenticateError> {
         let addresses = self.reachable()?;
-        let answer = net::connect(&addresses[..], Some(self.timeout))
-            .map_err(|failure| failure.to_string())
-            .and_then(|stream| self.exchange(stream, &self.request(token)))
-            .map_err(|failure| {
-                AuthenticateError::new(format!(
-                    "the introspection endpoint {} did not answer: {failure}",
-                    self.endpoint.authority()
-                ))
-            })?;
+        let unanswered = |failure: &dyn fmt::Display| {
+            AuthenticateError::new(format!(
+                "the introspection endpoint {} did not answer: {failure}",
+                self.endpoint.authority()
+            ))
+        };
+        let tcp = net::connect(&addresses[..], Some(self.timeout))
+            .map_err(|failure| unanswered(&failure))?;
+        let guarded = self
+            .settings
+            .client(self.endpoint.host(), tcp)
+            .map_err(|failure| unanswered(&failure.message))?;
+        let answer = http::exchange(guarded, &self.request(token))
+            .map_err(|failure| unanswered(&failure))?;
         judged(&answer)
     }
 }
 
 /// The body of a `200`; any other status refused, naming it.
 fn judged(answer: &http::Response) -> Result<String, AuthenticateError> {
-    let status = format!("{} {}", answer.status, answer.reason);
-    match answer.status {
+    let (status, reason) = (answer.status, &answer.reason);
+    match status {
         200 => answer.text().map(str::to_string).map_err(|refused| {
             AuthenticateError::new(format!("the introspection endpoint's answer: {refused}"))
         }),
         401 | 403 => Err(AuthenticateError::new(format!(
-            "the authorization server refused this node's client id and secret: '{status}'"
+            "the authorization server refused this node's client id and secret: \
+             '{status} {reason}'"
         ))),
         _ => Err(AuthenticateError::new(format!(
-            "the introspection endpoint answered '{status}' and not 200"
+            "the introspection endpoint answered '{status} {reason}' and not 200"
         ))),
     }
 }
@@ -227,7 +221,7 @@ mod tests {
             "http://localhost/introspect",
             "http://[::1]:9000/introspect",
         ] {
-            let failure = Http::at(url).expect_err("refused");
+            let failure = Http::at(url).expect_err("a plain http endpoint should be refused");
 
             assert!(failure.message.contains("is not https"), "{failure}");
             assert!(failure.message.contains("in the clear"), "{failure}");
@@ -239,42 +233,54 @@ mod tests {
     #[test]
     fn an_https_endpoint_is_asked_in_tls_and_answers_through_it() {
         let signed = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_string()])
-            .expect("a certificate");
+            .expect("a self-signed certificate should be generated");
         let config = tls::server_config(
             signed.cert.pem().as_bytes(),
             signed.signing_key.serialize_pem().as_bytes(),
         )
-        .expect("a server");
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bound");
-        let port = listener.local_addr().expect("an address").port();
+        .expect("the server configuration should build");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")
+            .expect("a loopback port should be free to bind");
+        let port = listener
+            .local_addr()
+            .expect("a bound listener should have an address")
+            .port();
         let server = std::thread::spawn(move || {
-            let (tcp, _) = listener.accept().expect("a connection");
-            let mut guarded = tls::server(tcp, Arc::new(config)).expect("tls");
+            let (tcp, _) = listener.accept().expect("the client should connect");
+            let mut guarded =
+                tls::server(tcp, Arc::new(config)).expect("the TLS handshake should start");
             let request = http::read_request(&mut std::io::BufReader::new(&mut guarded))
-                .expect("read")
-                .expect("a request");
+                .expect("the request should be read")
+                .expect("the client should send a request");
             let answer = http::Response::new(200).body(br#"{"active":false}"#);
-            http::write_response(&mut guarded, &answer).expect("answered");
-            std::io::Write::flush(&mut guarded).expect("flushed");
+            http::write_response(&mut guarded, &answer).expect("the answer should be written");
+            std::io::Write::flush(&mut guarded).expect("the answer should flush");
             request.path
         });
-        let trust = tls::trusting(signed.cert.pem().as_bytes()).expect("a trust store");
+        let trust = tls::trusting(signed.cert.pem().as_bytes())
+            .expect("the certificate should make a trust store");
 
         let answer = Http::at(&format!("https://127.0.0.1:{port}/introspect"))
-            .expect("a URL")
+            .expect("the URL should be an https URL")
             .trusting(Arc::new(trust))
             .introspect("t")
-            .expect("answered");
+            .expect("the endpoint should answer");
 
         assert_eq!(answer, r#"{"active":false}"#);
-        assert_eq!(server.join().expect("served"), "/introspect");
+        assert_eq!(
+            server.join().expect("the server should serve"),
+            "/introspect"
+        );
     }
 
     #[test]
     fn an_offline_node_refuses_an_endpoint_beyond_itself_and_says_why() {
-        let endpoint = Http::at("https://as.example:8443/introspect").expect("a URL");
+        let endpoint =
+            Http::at("https://as.example:8443/introspect").expect("the URL should be an https URL");
 
-        let failure = endpoint.introspect("token").expect_err("refused");
+        let failure = endpoint
+            .introspect("token")
+            .expect_err("an endpoint beyond an offline node should be refused");
 
         assert!(failure.message.contains("offline (ADR-0045)"));
         assert!(failure.message.contains("as.example"));
@@ -282,8 +288,9 @@ mod tests {
 
     #[test]
     fn a_url_is_read_into_host_port_and_path() {
-        let endpoint = Http::at("https://[::1]:9000/oauth/introspect").expect("a URL");
-        let bare = Http::at("https://localhost").expect("a URL");
+        let endpoint = Http::at("https://[::1]:9000/oauth/introspect")
+            .expect("the URL should be an https URL");
+        let bare = Http::at("https://localhost").expect("the URL should be an https URL");
 
         assert_eq!(endpoint.endpoint.authority(), "[::1]:9000");
         assert_eq!(endpoint.endpoint.path(), "/oauth/introspect");
@@ -300,13 +307,13 @@ mod tests {
 
         assert!(
             judged(&answer(401, "Unauthorized"))
-                .expect_err("refused")
+                .expect_err("the status should be refused")
                 .message
                 .contains("client id and secret")
         );
         assert!(
             judged(&answer(503, "Service Unavailable"))
-                .expect_err("refused")
+                .expect_err("the status should be refused")
                 .message
                 .contains("'503 Service Unavailable' and not 200")
         );
@@ -315,7 +322,7 @@ mod tests {
     #[test]
     fn a_token_is_form_encoded_so_its_punctuation_survives_the_post() {
         let request = Http::at("https://localhost/introspect")
-            .expect("a URL")
+            .expect("the URL should be an https URL")
             .request("a+b/c=d.e-f");
 
         assert_eq!(

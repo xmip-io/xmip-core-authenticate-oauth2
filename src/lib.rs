@@ -61,6 +61,7 @@ use identify::Presented;
 use identify::UserPrincipalName;
 use identify::evidence::{self, BEARER_TOKEN, SCOPE};
 use serde_json::Value;
+use std::fmt;
 use xcore::{Assurance, IdentityClass, Layer, Mechanism};
 
 /// The mechanism this module implements, declared here: an access token
@@ -89,6 +90,20 @@ pub struct Verifier {
     principal: Option<UserPrincipalName>,
     client: Option<String>,
     clock: Clock,
+}
+
+/// What the answer is held to; the server asked is a trait object that need
+/// not print, and is not shown.
+impl fmt::Debug for Verifier {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Verifier")
+            .field("expected", &self.expected)
+            .field("scopes", &self.scopes)
+            .field("principal", &self.principal)
+            .field("client", &self.client)
+            .field("clock", &self.clock)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Verifier {
@@ -129,7 +144,7 @@ impl Verifier {
     }
 
     fn check(&self, answer: &Value, subject: &str) -> Result<(), AuthenticateError> {
-        let text = |name: &str| answer.get(name).and_then(Value::as_str);
+        let text = |name: &str| member(answer, name);
         match answer.get("active").and_then(Value::as_bool) {
             Some(true) => {}
             Some(false) => {
@@ -177,9 +192,14 @@ impl Verifier {
     }
 }
 
+/// The answer's member `name`, where it is a string.
+fn member<'a>(answer: &'a Value, name: &str) -> Option<&'a str> {
+    answer.get(name).and_then(Value::as_str)
+}
+
 /// Where an account or a client is expected, the answer names it.
 fn check_names(verifier: &Verifier, answer: &Value) -> Result<(), AuthenticateError> {
-    let text = |name: &str| answer.get(name).and_then(Value::as_str);
+    let text = |name: &str| member(answer, name);
 
     if let Some(expected) = &verifier.principal {
         let username = text("username").unwrap_or_default();
@@ -251,12 +271,7 @@ impl Authenticator for Verifier {
 
 /// What an active token's answer teaches the gate.
 fn learned_from(answer: &Value) -> Conclusion {
-    let text = |name: &str| {
-        answer
-            .get(name)
-            .and_then(Value::as_str)
-            .filter(|said| !said.is_empty())
-    };
+    let text = |name: &str| member(answer, name).filter(|said| !said.is_empty());
     let mut conclusion = Conclusion::proven();
 
     if let Some(scope) = text("scope") {
@@ -289,27 +304,35 @@ mod tests {
     /// refuse the `::1` that name resolves to first.
     fn server(status: &'static str, answer: String) -> (Http, mpsc::Receiver<String>) {
         let signed = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_string()])
-            .expect("a certificate");
+            .expect("a self-signed certificate should be generated");
         let config = tls::server_config(
             signed.cert.pem().as_bytes(),
             signed.signing_key.serialize_pem().as_bytes(),
         )
-        .expect("a server");
-        let trust = tls::trusting(signed.cert.pem().as_bytes()).expect("a trust store");
-        let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+        .expect("the server configuration should build");
+        let trust = tls::trusting(signed.cert.pem().as_bytes())
+            .expect("the certificate should make a trust store");
+        let listener =
+            TcpListener::bind("127.0.0.1:0").expect("a loopback port should be free to bind");
         let url = format!(
             "https://127.0.0.1:{}/introspect",
-            listener.local_addr().expect("an address").port()
+            listener
+                .local_addr()
+                .expect("a bound listener should have an address")
+                .port()
         );
         let (asked, received) = mpsc::channel();
 
         thread::spawn(move || {
-            let (tcp, _) = listener.accept().expect("a connection");
-            let mut stream = tls::server(tcp, Arc::new(config)).expect("tls");
+            let (tcp, _) = listener.accept().expect("the client should connect");
+            let mut stream =
+                tls::server(tcp, Arc::new(config)).expect("the TLS handshake should start");
             let mut request = Vec::new();
             let mut buffer = [0u8; 1024];
             while !complete(&request) {
-                let read = stream.read(&mut buffer).expect("a request");
+                let read = stream
+                    .read(&mut buffer)
+                    .expect("the request should be read");
                 if read == 0 {
                     break;
                 }
@@ -320,14 +343,18 @@ mod tests {
                  Content-Length: {}\r\nConnection: close\r\n\r\n{answer}",
                 answer.len()
             );
-            stream.write_all(response.as_bytes()).expect("a response");
-            stream.flush().expect("flushed");
+            stream
+                .write_all(response.as_bytes())
+                .expect("the response should be written");
+            stream.flush().expect("the response should flush");
             asked
                 .send(String::from_utf8_lossy_owned(request))
-                .expect("a listener");
+                .expect("the test should still be listening");
         });
 
-        let endpoint = Http::at(&url).expect("a URL").trusting(Arc::new(trust));
+        let endpoint = Http::at(&url)
+            .expect("the URL should be an https URL")
+            .trusting(Arc::new(trust));
         (endpoint, received)
     }
 
@@ -362,7 +389,7 @@ mod tests {
     }
 
     fn expected() -> Expected {
-        Expected::new(ISSUER, "xmip").expect("both")
+        Expected::new(ISSUER, "xmip").expect("the issuer and the audience should be given")
     }
 
     fn verifier(endpoint: Http) -> Verifier {
@@ -380,8 +407,10 @@ mod tests {
         let verified = verifier(endpoint)
             .requiring_scope("orders:read")
             .verify(&presented("mF_9.B5f-4/1JqM"))
-            .expect("proven");
-        let request = asked.recv().expect("the request");
+            .expect("the token should be proven");
+        let request = asked
+            .recv()
+            .expect("the server should hand back the request");
 
         assert_eq!(verified, Verified::Proven);
         assert!(request.starts_with("POST /introspect HTTP/1.1\r\n"));
@@ -396,7 +425,7 @@ mod tests {
 
         let conclusion = verifier(endpoint)
             .conclude(&presented("mF_9.B5f-4/1JqM"))
-            .expect("proven");
+            .expect("the token should be proven");
 
         assert_eq!(conclusion.verified, Verified::Proven);
         assert_eq!(conclusion.learned(SCOPE), Some("orders:read orders:write"));
@@ -408,7 +437,7 @@ mod tests {
     }
 
     fn jane() -> UserPrincipalName {
-        UserPrincipalName::parse("PARTYX\\jane").expect("a name")
+        UserPrincipalName::parse("PARTYX\\jane").expect("the user principal name should parse")
     }
 
     #[test]
@@ -422,7 +451,10 @@ mod tests {
             .expecting_client(client)
             .verify(&presented("opaque"));
 
-        assert_eq!(verified.expect("proven"), Verified::Proven);
+        assert_eq!(
+            verified.expect("the token should be proven"),
+            Verified::Proven
+        );
     }
 
     #[test]
@@ -432,17 +464,17 @@ mod tests {
         let account = verifier(endpoint)
             .expecting_principal(jane())
             .verify(&presented("opaque"))
-            .expect_err("refused");
+            .expect_err("the token should be refused");
         let (endpoint, _asked) = server("200 OK", active(extra));
         let client = verifier(endpoint)
             .expecting_client("Reports")
             .verify(&presented("opaque"))
-            .expect_err("refused");
+            .expect_err("the token should be refused");
         let (endpoint, _asked) = server("200 OK", active(r#","username":"jane""#));
         let bare = verifier(endpoint)
             .expecting_principal(jane())
             .verify(&presented("opaque"))
-            .expect_err("refused");
+            .expect_err("the token should be refused");
 
         assert_eq!(
             account.message,
@@ -461,7 +493,7 @@ mod tests {
 
         let failure = verifier(endpoint)
             .verify(&presented("revoked"))
-            .expect_err("refused");
+            .expect_err("the token should be refused");
 
         assert!(failure.message.contains("not active"));
     }
@@ -473,7 +505,7 @@ mod tests {
         let failure = verifier(endpoint)
             .requiring_scope("orders:delete")
             .verify(&presented("token"))
-            .expect_err("refused");
+            .expect_err("the token should be refused");
 
         assert!(failure.message.contains("'orders:delete'"));
     }
@@ -484,7 +516,9 @@ mod tests {
         let claim = Presented::passed(crate::mechanism(), "someone-else")
             .with_proof(evidence::BEARER_TOKEN, "token");
 
-        let failure = verifier(endpoint).verify(&claim).expect_err("refused");
+        let failure = verifier(endpoint)
+            .verify(&claim)
+            .expect_err("the token should be refused");
 
         assert!(failure.message.contains("subject"));
     }
@@ -496,7 +530,7 @@ mod tests {
 
         let failure = verifier(endpoint)
             .verify(&presented("token"))
-            .expect_err("refused");
+            .expect_err("the token should be refused");
 
         assert!(failure.message.contains("expired"));
     }
@@ -505,7 +539,7 @@ mod tests {
     fn judging(claims: &str) -> Result<Verified, AuthenticateError> {
         let (endpoint, asked) = server("200 OK", bare(claims));
         let verdict = verifier(endpoint).verify(&presented("token"));
-        asked.recv().expect("the server was asked");
+        asked.recv().expect("the server should be asked");
         verdict
     }
 
@@ -513,13 +547,15 @@ mod tests {
     fn the_configured_issuer_and_an_array_naming_the_audience_are_proven() {
         let named = judging(&format!(r#","iss":"{ISSUER}","aud":["billing","xmip"]"#));
 
-        assert_eq!(named.expect("proven"), Verified::Proven);
+        assert_eq!(named.expect("the token should be proven"), Verified::Proven);
     }
 
     #[test]
     fn an_answer_naming_no_issuer_or_another_is_refused_naming_the_one_expected() {
-        let missing = judging(r#","aud":"xmip""#).expect_err("no iss");
-        let other = judging(r#","iss":"https://other.example","aud":"xmip""#).expect_err("other");
+        let missing =
+            judging(r#","aud":"xmip""#).expect_err("an answer naming no issuer should be refused");
+        let other = judging(r#","iss":"https://other.example","aud":"xmip""#)
+            .expect_err("an answer naming another should be refused");
 
         for refused in [missing, other] {
             assert_eq!(
@@ -531,8 +567,10 @@ mod tests {
 
     #[test]
     fn an_answer_naming_no_audience_or_another_is_refused_naming_the_one_expected() {
-        let missing = judging(&format!(r#","iss":"{ISSUER}""#)).expect_err("no aud");
-        let other = judging(&format!(r#","iss":"{ISSUER}","aud":["billing"]"#)).expect_err("other");
+        let missing = judging(&format!(r#","iss":"{ISSUER}""#))
+            .expect_err("an answer naming no audience should be refused");
+        let other = judging(&format!(r#","iss":"{ISSUER}","aud":["billing"]"#))
+            .expect_err("an answer naming another should be refused");
 
         for refused in [missing, other] {
             assert_eq!(refused.message, "the token's audience does not name 'xmip'");
@@ -545,28 +583,32 @@ mod tests {
 
         let failure = verifier(endpoint)
             .verify(&presented("token"))
-            .expect_err("refused");
+            .expect_err("the token should be refused");
 
         assert!(failure.message.contains("client id and secret"));
     }
 
     #[test]
     fn an_offline_node_does_not_call_a_server_beyond_itself() {
-        let endpoint = Http::at("https://as.example/introspect").expect("a URL");
+        let endpoint =
+            Http::at("https://as.example/introspect").expect("the URL should be an https URL");
 
         let failure = Verifier::new(endpoint, expected())
             .verify(&presented("token"))
-            .expect_err("refused");
+            .expect_err("the token should be refused");
 
         assert!(failure.message.contains("offline (ADR-0045)"));
     }
 
     #[test]
     fn a_missing_proof_is_refused_by_name() {
-        let gate = Verifier::new(Http::at("https://127.0.0.1:9/").expect("a URL"), expected());
+        let gate = Verifier::new(
+            Http::at("https://127.0.0.1:9/").expect("the URL should be an https URL"),
+            expected(),
+        );
         let bare = Presented::passed(crate::mechanism(), "party-x");
 
-        let missing = gate.verify(&bare).expect_err("refused");
+        let missing = gate.verify(&bare).expect_err("the token should be refused");
 
         assert!(missing.message.contains("oauth2.token"));
     }
