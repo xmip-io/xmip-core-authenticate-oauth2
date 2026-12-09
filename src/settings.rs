@@ -120,17 +120,11 @@ impl Verifier {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn given(pairs: &[(&str, &str)]) -> Vec<(String, Given)> {
-        pairs
-            .iter()
-            .map(|(name, value)| ((*name).to_string(), Given::Text((*value).to_string())))
-            .collect()
-    }
+    use xcore::settings::given;
 
     #[test]
     fn the_declaration_is_sound() {
-        assert_eq!(SETTINGS.problems(), Vec::<String>::new());
+        SETTINGS.assert_sound();
     }
 
     /// A whole Location: the endpoint, the issuer and the audience, then
@@ -143,7 +137,10 @@ mod tests {
         ];
         pairs.retain(|(name, _)| more.iter().all(|(other, _)| other != name));
         pairs.extend_from_slice(more);
-        given(&pairs)
+        pairs
+            .into_iter()
+            .map(|(name, value)| given(name, value))
+            .collect()
     }
 
     fn refusal(given: &[(String, Given)]) -> String {
