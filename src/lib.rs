@@ -240,7 +240,7 @@ fn audiences(aud: Option<&Value>) -> Vec<&str> {
 
 impl Authenticator for Verifier {
     fn mechanism(&self) -> Mechanism {
-        crate::mechanism()
+        mechanism()
     }
 
     fn verify(&self, presented: &Presented) -> Result<Verified, AuthenticateError> {
@@ -251,7 +251,7 @@ impl Authenticator for Verifier {
     fn conclude(&self, presented: &Presented) -> Result<Conclusion, AuthenticateError> {
         let token = presented
             .proof(TOKEN)
-            .or_else(|| presented.proof(evidence::BEARER_TOKEN))
+            .or_else(|| presented.proof(BEARER_TOKEN))
             .ok_or_else(|| {
                 AuthenticateError::new(format!(
                     "no {TOKEN} proof and no {BEARER_TOKEN} proof was presented"
@@ -393,11 +393,11 @@ mod tests {
     }
 
     fn verifier(endpoint: Http) -> Verifier {
-        Verifier::new(endpoint.as_client("xmip-node", "s3cret"), expected()).with_clock(|| NOW)
+        Verifier::new(endpoint.with_client("xmip-node", "s3cret"), expected()).with_clock(|| NOW)
     }
 
     fn presented(token: &str) -> Presented {
-        Presented::passed(crate::mechanism(), "party-x").with_proof(TOKEN, token)
+        Presented::passed(mechanism(), "party-x").with_proof(TOKEN, token)
     }
 
     #[test]
@@ -513,8 +513,8 @@ mod tests {
     #[test]
     fn a_bearer_proof_is_read_and_a_subject_that_is_not_the_claim_is_refused() {
         let (endpoint, _asked) = server("200 OK", active(""));
-        let claim = Presented::passed(crate::mechanism(), "someone-else")
-            .with_proof(evidence::BEARER_TOKEN, "token");
+        let claim =
+            Presented::passed(mechanism(), "someone-else").with_proof(BEARER_TOKEN, "token");
 
         let failure = verifier(endpoint)
             .verify(&claim)
@@ -536,10 +536,13 @@ mod tests {
     }
 
     /// What the gate says of an answer carrying `claims` beside its expiry.
+    /// A server never asked is a refusal of its own, which no test expects.
     fn judging(claims: &str) -> Result<Verified, AuthenticateError> {
         let (endpoint, asked) = server("200 OK", bare(claims));
         let verdict = verifier(endpoint).verify(&presented("token"));
-        asked.recv().expect("the server should be asked");
+        asked.recv().map_err(|cause| {
+            AuthenticateError::new(format!("the server was not asked: {cause}"))
+        })?;
         verdict
     }
 
@@ -606,7 +609,7 @@ mod tests {
             Http::at("https://127.0.0.1:9/").expect("the URL should be an https URL"),
             expected(),
         );
-        let bare = Presented::passed(crate::mechanism(), "party-x");
+        let bare = Presented::passed(mechanism(), "party-x");
 
         let missing = gate.verify(&bare).expect_err("the token should be refused");
 

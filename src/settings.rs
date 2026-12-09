@@ -21,7 +21,7 @@ use xcore::settings::{Applies, Fixed, Given, Kind, Presence, Read, Setting, Sett
 use crate::{Http, Introspection, Verifier};
 
 /// How far a clock may be off before the answer's `exp` and `nbf` bite.
-pub const LEEWAY: Duration = Duration::from_secs(60);
+pub const LEEWAY: Duration = Duration::from_mins(1);
 
 /// The oauth2 authenticator's settings.
 pub const SETTINGS: &Settings = &Settings {
@@ -61,9 +61,7 @@ pub const SETTINGS: &Settings = &Settings {
 
 /// What a Receive Location `given`, read through [`SETTINGS`].
 fn read(given: &[(String, Given)]) -> Result<Read, AuthenticateError> {
-    SETTINGS
-        .read(Applies::Receive, given)
-        .map_err(|refused| AuthenticateError::new(refused.to_string()))
+    Ok(SETTINGS.read(Applies::Receive, given)?)
 }
 
 impl Http {
@@ -115,6 +113,7 @@ impl Verifier {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     fn given(pairs: &[(&str, &str)]) -> Vec<(String, Given)> {
         pairs
@@ -196,7 +195,7 @@ mod tests {
         );
         let server =
             Http::at("https://as.example/introspect").expect("an https endpoint should be taken");
-        assert!(Verifier::configured(server, &location(&[])).is_ok());
+        assert_matches!(Verifier::configured(server, &location(&[])), Ok(_));
     }
 
     #[test]

@@ -22,6 +22,7 @@
 //! the refusal says which of the two would change it.
 
 use authenticate::AuthenticateError;
+use authenticate::zeroed::{self, Zeroizing};
 use net::Endpoint;
 use net::http::{self, Request};
 use std::fmt;
@@ -44,7 +45,8 @@ pub trait Introspection: Send + Sync {
 #[derive(Clone)]
 pub struct Http {
     endpoint: Endpoint,
-    client: Option<(String, String)>,
+    /// The client id, and its secret, zeroed as it is dropped.
+    client: Option<(String, Zeroizing<String>)>,
     online: bool,
     timeout: Duration,
     /// What the authorization server's certificate is checked by.
@@ -112,8 +114,8 @@ impl Http {
     /// Authenticate to the endpoint as this client with its secret, in HTTP
     /// Basic.
     #[must_use]
-    pub fn as_client(mut self, id: impl Into<String>, secret: impl Into<String>) -> Self {
-        self.client = Some((id.into(), secret.into()));
+    pub fn with_client(mut self, id: impl Into<String>, secret: impl Into<String>) -> Self {
+        self.client = Some((id.into(), Zeroizing::new(secret.into())));
         self
     }
 
@@ -162,8 +164,11 @@ impl Http {
             .body(body.as_bytes());
         match &self.client {
             Some((id, secret)) => {
-                let basic = codec::base64::encode(format!("{id}:{secret}").as_bytes());
-                request.header("Authorization", &format!("Basic {basic}"))
+                // Each copy of the secret this makes is zeroed as it goes; the
+                // one the request keeps is `net`'s.
+                let pair = zeroed::joined(&[id, secret]);
+                let basic = Zeroizing::new(codec::base64::encode(pair.as_bytes()));
+                request.header("Authorization", &zeroed::credential("Basic", &basic))
             }
             None => request,
         }
@@ -212,6 +217,7 @@ fn judged(answer: &http::Response) -> Result<String, AuthenticateError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     #[test]
     fn plain_http_is_refused_when_it_is_configured_loopback_included_and_says_why() {
@@ -226,8 +232,8 @@ mod tests {
             assert!(failure.message.contains("is not https"), "{failure}");
             assert!(failure.message.contains("in the clear"), "{failure}");
         }
-        assert!(Http::at("https://as.example/introspect").is_ok());
-        assert!(Http::at("https://127.0.0.1:9/introspect").is_ok());
+        assert_matches!(Http::at("https://as.example/introspect"), Ok(_));
+        assert_matches!(Http::at("https://127.0.0.1:9/introspect"), Ok(_));
     }
 
     #[test]
