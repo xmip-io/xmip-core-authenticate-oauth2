@@ -15,13 +15,13 @@ use core::time::Duration;
 
 use authenticate::AuthenticateError;
 use authenticate::claims::Expected;
-use authenticate::clock::Clock;
+use authenticate::clock::{Clock, seconds};
 use xcore::settings::{Applies, Fixed, Given, Kind, Presence, Read, Setting, Settings};
 
 use crate::{Http, Introspection, Verifier};
 
 /// How far a clock may be off before the answer's `exp` and `nbf` bite.
-pub const LEEWAY: Duration = Duration::from_secs(60);
+pub const LEEWAY: Duration = Duration::from_mins(1);
 
 /// The oauth2 authenticator's settings.
 pub const SETTINGS: &Settings = &Settings {
@@ -61,14 +61,7 @@ pub const SETTINGS: &Settings = &Settings {
 
 /// What a Receive Location `given`, read through [`SETTINGS`].
 fn read(given: &[(String, Given)]) -> Result<Read, AuthenticateError> {
-    SETTINGS
-        .read(Applies::Receive, given)
-        .map_err(|refused| AuthenticateError::new(refused.to_string()))
-}
-
-/// Whole seconds, as the capability's clock counts them.
-fn seconds(duration: Duration) -> i64 {
-    i64::try_from(duration.as_secs()).unwrap_or(i64::MAX)
+    Ok(SETTINGS.read(Applies::Receive, given)?)
 }
 
 impl Http {
@@ -120,6 +113,7 @@ impl Verifier {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
     use xcore::settings::given;
 
     #[test]
@@ -144,11 +138,11 @@ mod tests {
     }
 
     fn refusal(given: &[(String, Given)]) -> String {
-        let server = Http::at("https://as.example/introspect").expect("https");
-        match Verifier::configured(server, given) {
-            Ok(_) => panic!("refused"),
-            Err(refused) => refused.message,
-        }
+        let server =
+            Http::at("https://as.example/introspect").expect("an https endpoint should be taken");
+        Verifier::configured(server, given)
+            .expect_err("the configuration should be refused")
+            .message
     }
 
     #[test]
@@ -157,8 +151,9 @@ mod tests {
             "introspection_endpoint",
             "http://127.0.0.1:8080/introspect",
         )]))
-        .expect_err("plain http");
-        let missing = Http::configured(&[]).expect_err("no endpoint");
+        .expect_err("a plain http endpoint should be refused");
+        let missing = Http::configured(&[])
+            .expect_err("a configuration without an endpoint should be refused");
 
         assert!(plain.message.contains("is not https"), "{plain}");
         assert!(
@@ -168,7 +163,7 @@ mod tests {
             ),
             "{missing}"
         );
-        Http::configured(&location(&[])).expect("https");
+        Http::configured(&location(&[])).expect("an https endpoint should be taken");
     }
 
     #[test]
@@ -195,8 +190,9 @@ mod tests {
             refusal(&location(&[("audience", "")])).contains("one is empty"),
             "an empty audience is no audience"
         );
-        let server = Http::at("https://as.example/introspect").expect("https");
-        assert!(Verifier::configured(server, &location(&[])).is_ok());
+        let server =
+            Http::at("https://as.example/introspect").expect("an https endpoint should be taken");
+        assert_matches!(Verifier::configured(server, &location(&[])), Ok(_));
     }
 
     #[test]
